@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Data (generated at runtime)
+data/stores/
+data/views/
+
+# Keep data directories
+!data/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude Code
+.claude/
