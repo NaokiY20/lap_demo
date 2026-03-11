@@ -27,29 +27,49 @@ def create_store_tab() -> gr.Tab:
         choices = [(f"{s.name} ({s.id[:8]}...)", s.id) for s in stores]
         return gr.Dropdown(choices=choices, value=None)
 
-    def create_store(name: str, pipeline: list[str]) -> tuple[str, gr.Dropdown]:
+    def create_store(name: str, pipeline: list[str], meta_column: str) -> tuple[str, gr.Dropdown]:
         """Create a new store."""
         if not name.strip():
             return "Error: Store name is required", gr.Dropdown()
 
-        store = store_service.create_store(name.strip(), pipeline or [])
+        store = store_service.create_store(
+            name.strip(),
+            pipeline or [],
+            meta_column=meta_column.strip() or None,
+        )
         return f"Store '{store.name}' created successfully", refresh_store_list()
 
-    def load_store_info(store_id: str | None) -> tuple[str, list[str], pd.DataFrame | None, str]:
+    def load_store_info(store_id: str | None) -> tuple[str, list[str], pd.DataFrame | None, str, dict]:
         """Load store information when selected."""
         if not store_id:
-            return "", [], None, ""
+            return "", [], None, "", gr.update(label="メタカラム値", value="", interactive=False, placeholder="")
 
         store = store_service.get_store(store_id)
         if store is None:
-            return "", [], None, "Store not found"
+            return "", [], None, "Store not found", gr.update(label="メタカラム値", value="", interactive=False, placeholder="")
 
         table = store_service.get_table(store_id)
         file_count = store_service.get_raw_file_count(store_id)
 
-        info = f"Name: {store.name}\nID: {store.id}\nCSV Files: {file_count}\nColumns: {', '.join(store.columns) if store.columns else 'None'}"
+        meta_info = f"メタカラム: {store.meta_column}" if store.meta_column else "メタカラム: なし"
+        info = f"Name: {store.name}\nID: {store.id}\nCSV Files: {file_count}\nColumns: {', '.join(store.columns) if store.columns else 'None'}\n{meta_info}"
 
-        return info, store.pipeline, table, ""
+        if store.meta_column:
+            meta_value_update = gr.update(
+                label=f"メタカラム値 ({store.meta_column})",
+                placeholder=f"{store.meta_column} の値を入力（例: sample1）",
+                value="",
+                interactive=True,
+            )
+        else:
+            meta_value_update = gr.update(
+                label="メタカラム値（このStoreには設定なし）",
+                placeholder="",
+                value="",
+                interactive=False,
+            )
+
+        return info, store.pipeline, table, "", meta_value_update
 
     def update_pipeline(store_id: str | None, pipeline: list[str]) -> str:
         """Update the pipeline for a store."""
@@ -62,7 +82,9 @@ def create_store_tab() -> gr.Tab:
 
         return f"Pipeline updated successfully. Table has been rebuilt."
 
-    def upload_csv(store_id: str | None, file) -> tuple[str, pd.DataFrame | None, str]:
+    def upload_csv(
+        store_id: str | None, file, meta_value: str
+    ) -> tuple[str, pd.DataFrame | None, str]:
         """Upload a CSV file to a store."""
         if not store_id:
             return "Please select a store first", None, ""
@@ -71,14 +93,18 @@ def create_store_tab() -> gr.Tab:
             return "No file uploaded", None, ""
 
         success, message = store_service.upload_csv(
-            store_id, file.name, file.orig_name if hasattr(file, "orig_name") else "uploaded.csv"
+            store_id,
+            file.name,
+            file.orig_name if hasattr(file, "orig_name") else "uploaded.csv",
+            meta_value=meta_value.strip() or None,
         )
 
         table = store_service.get_table(store_id)
         store = store_service.get_store(store_id)
         file_count = store_service.get_raw_file_count(store_id)
 
-        info = f"Name: {store.name}\nID: {store.id}\nCSV Files: {file_count}\nColumns: {', '.join(store.columns) if store.columns else 'None'}"
+        meta_info = f"メタカラム: {store.meta_column}" if store.meta_column else "メタカラム: なし"
+        info = f"Name: {store.name}\nID: {store.id}\nCSV Files: {file_count}\nColumns: {', '.join(store.columns) if store.columns else 'None'}\n{meta_info}"
 
         return message, table, info
 
@@ -110,6 +136,10 @@ def create_store_tab() -> gr.Tab:
                     multiselect=True,
                     value=[],
                 )
+                new_store_meta_column = gr.Textbox(
+                    label="メタカラム名（任意）",
+                    placeholder="例: sample_id　※全CSVの全行に付与されるカラム",
+                )
                 create_btn = gr.Button("Store作成", variant="primary")
                 create_result = gr.Textbox(label="結果", interactive=False)
 
@@ -128,7 +158,7 @@ def create_store_tab() -> gr.Tab:
                 store_info = gr.Textbox(
                     label="Store情報",
                     interactive=False,
-                    lines=4,
+                    lines=5,
                 )
 
                 gr.Markdown("### Pipeline設定")
@@ -146,6 +176,11 @@ def create_store_tab() -> gr.Tab:
                     label="CSVファイル",
                     file_types=[".csv"],
                 )
+                meta_value_input = gr.Textbox(
+                    label="メタカラム値（このStoreには設定なし）",
+                    placeholder="",
+                    interactive=False,
+                )
                 upload_btn = gr.Button("アップロード", variant="primary")
                 upload_result = gr.Textbox(label="アップロード結果", interactive=False)
 
@@ -162,7 +197,7 @@ def create_store_tab() -> gr.Tab:
         # Event handlers
         create_btn.click(
             fn=create_store,
-            inputs=[new_store_name, new_store_pipeline],
+            inputs=[new_store_name, new_store_pipeline, new_store_meta_column],
             outputs=[create_result, store_dropdown],
         )
 
@@ -174,7 +209,7 @@ def create_store_tab() -> gr.Tab:
         store_dropdown.change(
             fn=load_store_info,
             inputs=[store_dropdown],
-            outputs=[store_info, current_pipeline, table_preview, upload_result],
+            outputs=[store_info, current_pipeline, table_preview, upload_result, meta_value_input],
         )
 
         update_pipeline_btn.click(
@@ -184,12 +219,12 @@ def create_store_tab() -> gr.Tab:
         ).then(
             fn=load_store_info,
             inputs=[store_dropdown],
-            outputs=[store_info, current_pipeline, table_preview, upload_result],
+            outputs=[store_info, current_pipeline, table_preview, upload_result, meta_value_input],
         )
 
         upload_btn.click(
             fn=upload_csv,
-            inputs=[store_dropdown, csv_upload],
+            inputs=[store_dropdown, csv_upload, meta_value_input],
             outputs=[upload_result, table_preview, store_info],
         )
 

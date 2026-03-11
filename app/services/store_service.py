@@ -9,6 +9,7 @@ import pandas as pd
 
 from app.config import STORES_DIR
 from app.models import Store
+from app.models.store import RawFileRecord
 from app.services.pipeline_service import PipelineService
 from app.utils import read_parquet, write_parquet, read_csv
 
@@ -36,12 +37,15 @@ class StoreService:
         """Get the silver table path for a store."""
         return self._get_store_dir(store_id) / "table.parquet"
 
-    def create_store(self, name: str, pipeline: list[str] | None = None) -> Store:
+    def create_store(
+        self, name: str, pipeline: list[str] | None = None, meta_column: str | None = None
+    ) -> Store:
         """Create a new store.
 
         Args:
             name: Human-readable name for the store
             pipeline: Optional list of pipeline function names
+            meta_column: Optional column name to inject into every uploaded row
 
         Returns:
             The created Store entity
@@ -51,6 +55,7 @@ class StoreService:
             id=store_id,
             name=name,
             pipeline=pipeline or [],
+            meta_column=meta_column or None,
         )
 
         # Create directories
@@ -128,7 +133,11 @@ class StoreService:
         return store
 
     def upload_csv(
-        self, store_id: str, csv_path: str, original_filename: str
+        self,
+        store_id: str,
+        csv_path: str,
+        original_filename: str,
+        meta_value: str | None = None,
     ) -> tuple[bool, str]:
         """Upload a CSV file to a store.
 
@@ -136,6 +145,7 @@ class StoreService:
             store_id: The store ID to upload to
             csv_path: Path to the temporary CSV file
             original_filename: Original filename of the uploaded file
+            meta_value: Value to inject into every row for the store's meta column
 
         Returns:
             Tuple of (success, message)
@@ -151,23 +161,32 @@ class StoreService:
             if df.empty:
                 return False, "CSV file is empty"
 
-            # Check column compatibility
+            # Check column compatibility (native CSV columns only, excluding meta column)
             if store.columns and list(df.columns) != store.columns:
                 return False, (
                     f"Column mismatch. Expected: {store.columns}, "
                     f"Got: {list(df.columns)}"
                 )
 
+            # Require meta value if store has a meta column
+            if store.meta_column and not meta_value:
+                return False, f"このStoreはメタカラム '{store.meta_column}' が設定されています。値を入力してください。"
+
             # Set columns if first upload
             if not store.columns:
                 store.columns = list(df.columns)
-                self._save_meta(store)
 
             # Save raw CSV
             raw_dir = self._get_raw_dir(store_id)
             raw_filename = f"{uuid.uuid4()}_{original_filename}"
             raw_path = raw_dir / raw_filename
             shutil.copy(csv_path, raw_path)
+
+            # Record the file with its meta value
+            store.raw_files.append(
+                RawFileRecord(filename=raw_filename, meta_value=meta_value or "")
+            )
+            self._save_meta(store)
 
             # Rebuild silver table
             self._rebuild_table(store)
@@ -193,8 +212,16 @@ class StoreService:
                 table_path.unlink()
             return
 
-        # Concatenate all raw CSVs
-        dfs = [read_csv(f) for f in csv_files]
+        # Build a lookup from filename to meta value
+        meta_lookup = {r.filename: r.meta_value for r in store.raw_files}
+
+        # Concatenate all raw CSVs, injecting meta column per file
+        dfs = []
+        for f in csv_files:
+            df = read_csv(f)
+            if store.meta_column:
+                df[store.meta_column] = meta_lookup.get(f.name, "")
+            dfs.append(df)
         combined = pd.concat(dfs, ignore_index=True)
 
         # Apply pipeline
